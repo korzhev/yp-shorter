@@ -64,18 +64,23 @@ func RootRouter(c config.Config, db *repository.ShortLinkDB, s *service.Semaphor
 	r := chi.NewRouter()
 
 	r.Use(middleware.NewLoggerMiddleware(logger.Log))
-	r.Use(middleware.NewAuthMiddleware(c, node))
 	r.Use(middleware.NewCompressorMiddleware())
 	r.Use(chiMW.RedirectSlashes)
 	r.Use(chiMW.Recoverer)
 
-	r.Get("/{id}", ShortLinkHandler.GetByIDLinkHandlerFunc)
-	r.Post("/", ShortLinkHandler.SaveLinkHandlerFunc)
-	r.Post("/api/shorten", ShortLinkHandler.APISaveLinkHandlerFunc)
-	r.Post("/api/shorten/batch", ShortLinkHandler.APISaveLinkBatchHandlerFunc)
-	r.Get("/api/user/urls", ShortLinkHandler.APIGetLinksByUserIDHandlerFunc)
-	r.Delete("/api/user/urls", ShortLinkHandler.APIDeleteLinkBatchHandlerFunc)
-	r.Get("/ping", PingHandler.PingHandlerFunc)
+	statsHandler := handler.StatsHandler{Service: service.StatsService{Repository: db}}
+	r.With(middleware.NewTrustedSubnetMiddleware(c.TrustedSubnet)).Get("/api/internal/stats", statsHandler.StatsHandlerFunc)
+	r.Group(func(r chi.Router) {
+		r.Use(middleware.NewAuthMiddleware(c, node))
+		r.Get("/{id}", ShortLinkHandler.GetByIDLinkHandlerFunc)
+		r.Post("/", ShortLinkHandler.SaveLinkHandlerFunc)
+		r.Post("/api/shorten", ShortLinkHandler.APISaveLinkHandlerFunc)
+		r.Post("/api/shorten/batch", ShortLinkHandler.APISaveLinkBatchHandlerFunc)
+		r.Get("/api/user/urls", ShortLinkHandler.APIGetLinksByUserIDHandlerFunc)
+		r.Get("/api/user/url", ShortLinkHandler.APIGetLinksByUserIDHandlerFunc)
+		r.Delete("/api/user/urls", ShortLinkHandler.APIDeleteLinkBatchHandlerFunc)
+		r.Get("/ping", PingHandler.PingHandlerFunc)
+	})
 	return r
 }
 
@@ -102,6 +107,7 @@ func main() {
 
 	logger.Log.Infow("Server starting with params",
 		"address", config.Conf.RunAddr,
+		"grpcAddress", config.Conf.GRPCAddr,
 		"enableHTTPS", config.Conf.EnableHTTPS,
 		"baseUrl", config.Conf.BaseResultAddr,
 		"shortlinkLength", config.Conf.ShortLinkLength,
@@ -192,7 +198,28 @@ func main() {
 		logger.Log.Errorf("Error starting server: %s\n", err)
 		return
 	}
-	err = serveUntilShutdown(ctx, &http.Server{Handler: r}, listener)
+	defer func() { _ = listener.Close() }()
+	if config.Conf.GRPCAddr == "" {
+		err = serveUntilShutdown(ctx, &http.Server{Handler: r}, listener)
+	} else {
+		urls := service.URLService{
+			Links: service.ShortLinkService{Charset: config.Conf.ShortLinkCharset, IDLength: config.Conf.ShortLinkLength, ShortLinkDB: db, DBSemaphore: s},
+			Audit: ap, BaseURL: config.Conf.BaseResultAddr,
+		}
+		grpcServer, grpcErr := newGRPCServer(config.Conf, urls, node)
+		if grpcErr != nil {
+			logger.Log.Errorf("Initialize gRPC server: %v", grpcErr)
+			return
+		}
+		defer grpcServer.Stop()
+		grpcListener, grpcErr := net.Listen("tcp", config.Conf.GRPCAddr)
+		if grpcErr != nil {
+			logger.Log.Errorf("Listen gRPC: %v", grpcErr)
+			return
+		}
+		defer func() { _ = grpcListener.Close() }()
+		err = serveBoth(ctx, &http.Server{Handler: r}, listener, grpcServer, grpcListener)
+	}
 	if err != nil {
 		logger.Log.Errorf("Error starting server: %s\n", err)
 	}
