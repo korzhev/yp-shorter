@@ -35,7 +35,8 @@ func TestParseFlagsJSON(t *testing.T) {
 		"use_profiler": true
 	}`)
 	expected := Config{
-		RunAddr: "localhost:9090", BaseResultAddr: "https://short.example",
+		GRPCAddr: ":9090",
+		RunAddr:  "localhost:9090", BaseResultAddr: "https://short.example",
 		FileStoragePath: "links.json", DBDSN: "postgres://localhost/shortener",
 		EnableHTTPS: true, TLSCertFile: "server.pem", TLSKeyFile: "private.pem",
 		ShortLinkCharset: "abc123", ShortLinkLength: 10, LogLevel: "debug",
@@ -75,7 +76,8 @@ func TestParseFlagsJSON(t *testing.T) {
 		}, nil)
 		require.NoError(t, ParseFlags())
 		assert.Equal(t, Config{
-			RunAddr: ":8080", BaseResultAddr: "http://localhost:8080",
+			GRPCAddr: ":9090",
+			RunAddr:  ":8080", BaseResultAddr: "http://localhost:8080",
 			TLSCertFile: "cert.pem", TLSKeyFile: "key.pem",
 			ShortLinkCharset: DefaultCharset, ShortLinkLength: 6, LogLevel: "info",
 		}, Conf)
@@ -91,7 +93,8 @@ func TestParseFlagsJSON(t *testing.T) {
 		})
 		require.NoError(t, ParseFlags())
 		assert.Equal(t, Config{
-			RunAddr: ":8082", BaseResultAddr: "http://env.example",
+			GRPCAddr: ":9090",
+			RunAddr:  ":8082", BaseResultAddr: "http://env.example",
 			FileStoragePath: "env.json", DBDSN: "env-dsn", StorageType: Database,
 			TLSCertFile: "env-cert", TLSKeyFile: "env-key",
 			ShortLinkCharset: "xyz", ShortLinkLength: 7, LogLevel: "warn",

@@ -10,6 +10,7 @@ import (
 )
 
 var configEnvKeys = []string{
+	"GRPC_SERVER_ADDRESS",
 	"TRUSTED_SUBNET",
 	"CONFIG",
 	"SH_LENGTH",

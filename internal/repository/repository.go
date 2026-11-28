@@ -17,6 +17,14 @@ import (
 	"github.com/korzhev/yp-shorter/internal/model"
 )
 
+// ErrNotFound identifies a missing or unavailable link in memory/file storage.
+var ErrNotFound = errors.New("URL not found")
+
+type shortLinkNotFoundError struct{ id string }
+
+func (e shortLinkNotFoundError) Error() string { return fmt.Sprintf("no short link with id: %s", e.id) }
+func (e shortLinkNotFoundError) Unwrap() error { return ErrNotFound }
+
 // InMemoryDuplicateIDError indicates that a short ID is already stored in memory.
 type InMemoryDuplicateIDError struct {
 	// ID is the conflicting short identifier.
@@ -82,7 +90,7 @@ func (s *ShortLinkDB) getByShortFromMemory(short string) (model.ShortLink, error
 	sl, ok := s.storage.M[short]
 	defer s.storage.RUnlock()
 	if !ok || sl.Deleted {
-		return sl, fmt.Errorf("no short link with id: %s", short)
+		return sl, shortLinkNotFoundError{id: short}
 	}
 
 	return sl, nil

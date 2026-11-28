@@ -30,6 +30,8 @@ type Config struct {
 	TrustedSubnet string `env:"TRUSTED_SUBNET" json:"trusted_subnet"`
 	// RunAddr is the HTTP server listen address.
 	RunAddr string `env:"SERVER_ADDRESS" json:"server_address"`
+	// GRPCAddr is the gRPC listen address; empty disables gRPC.
+	GRPCAddr string `env:"GRPC_SERVER_ADDRESS" json:"grpc_server_address"`
 	// EnableHTTPS enables TLS for the application server.
 	EnableHTTPS bool `env:"ENABLE_HTTPS" json:"enable_https"`
 	// TLSCertFile is the path to the PEM-encoded server certificate chain.
@@ -93,6 +95,7 @@ func ParseFlags() error {
 	flag.StringVar(&configPath, "config", "", "path to JSON configuration file")
 	flag.StringVar(&Conf.ShortLinkCharset, "charset", DefaultCharset, "chars to use in id generator")
 	flag.StringVar(&Conf.RunAddr, "a", ":8080", "address and port to run server")
+	flag.StringVar(&Conf.GRPCAddr, "grpc-address", ":9090", "gRPC listen address; empty disables gRPC")
 	flag.StringVar(&Conf.TrustedSubnet, "t", "", "trusted subnet CIDR for internal statistics")
 	flag.BoolVar(&Conf.EnableHTTPS, "s", false, "enable HTTPS")
 	flag.StringVar(&Conf.TLSCertFile, "tls-cert", "cert.pem", "path to TLS certificate PEM file")
