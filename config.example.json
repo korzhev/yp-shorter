@@ -1,7 +1,8 @@
 {
   "server_address": ":8080",
-  "grpc_server_address": ":9090",
+  "grpc_server_address": "",
   "trusted_subnet": "",
+  "trusted_proxy_subnet": "",
   "base_url": "http://localhost:8080",
   "enable_https": false,
   "tls_cert_file": "cert.pem",

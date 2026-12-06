@@ -1,8 +1,9 @@
 package config
 
 import (
-	"github.com/stretchr/testify/require"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestGRPCAddressPrecedence(t *testing.T) {
@@ -13,11 +14,11 @@ func TestGRPCAddressPrecedence(t *testing.T) {
 		env   map[string]string
 		want  string
 	}{
-		{name: "default", json: `{}`, want: ":9090"},
+		{name: "default", json: `{}`, want: ""},
 		{name: "JSON", json: `{"grpc_server_address":":9091"}`, want: ":9091"},
 		{name: "flag", json: `{"grpc_server_address":":9091"}`, flags: []string{"-grpc-address", ":9092"}, want: ":9092"},
 		{name: "environment", json: `{"grpc_server_address":":9091"}`, flags: []string{"-grpc-address", ":9092"}, env: map[string]string{"GRPC_SERVER_ADDRESS": ":9093"}, want: ":9093"},
-		{name: "disabled", json: `{}`, flags: []string{"-grpc-address="}, want: ""},
+		{name: "disabled", json: `{"grpc_server_address":":9091"}`, flags: []string{"-grpc-address="}, want: ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			args := append([]string{"shortener", "-c", writeConfigFile(t, tt.json)}, tt.flags...)

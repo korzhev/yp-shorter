@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"flag"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -21,10 +22,53 @@ import (
 	"github.com/korzhev/yp-shorter/internal/service"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
+
+func TestLegacyHTTPOnPort9090(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy.json")
+	require.NoError(t, os.WriteFile(path, []byte(`{"server_address":"localhost:9090"}`), 0600))
+	t.Setenv("CONFIG", path)
+	t.Setenv("SERVER_ADDRESS", "")
+	t.Setenv("GRPC_SERVER_ADDRESS", "")
+	t.Setenv("ENABLE_HTTPS", "")
+	oldFlags, oldArgs, oldConfig := flag.CommandLine, os.Args, config.Conf
+	t.Cleanup(func() { flag.CommandLine, os.Args, config.Conf = oldFlags, oldArgs, oldConfig })
+	flag.CommandLine = flag.NewFlagSet("shortener", flag.ContinueOnError)
+	os.Args = []string{"shortener"}
+	require.NoError(t, config.ParseFlags())
+	c := config.Conf
+	require.Empty(t, c.GRPCAddr)
+
+	listener, err := newServerListener(c)
+	if err != nil {
+		t.Skipf("cannot bind legacy HTTP address %s: %v", c.RunAddr, err)
+	}
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})}
+	t.Cleanup(func() { _ = server.Close(); _ = listener.Close() })
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- serveShortener(ctx, c, server, listener, service.URLService{}, nil) }()
+	client := &http.Client{Timeout: 5 * time.Second}
+	response, err := client.Get("http://" + listener.Addr().String())
+	require.NoError(t, err)
+	require.NoError(t, response.Body.Close())
+	require.Equal(t, http.StatusNoContent, response.StatusCode)
+	cancel()
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("HTTP server did not stop")
+	}
+}
 
 func TestGRPCServerTLSAndShutdown(t *testing.T) {
 	require.NoError(t, logger.InitLogger("error"))
@@ -62,7 +106,7 @@ func TestGRPCServerTLSAndShutdown(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			done := make(chan error, 1)
-			go func() { done <- serveBoth(ctx, httpServer, httpListener, server, grpcListener) }()
+			go func() { done <- serveBoth(ctx, httpServer, httpListener, server, grpcListener, grpcShutdownTimeout) }()
 			var creds credentials.TransportCredentials = insecure.NewCredentials()
 			if secure {
 				creds = credentials.NewTLS(&tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12})
@@ -87,7 +131,17 @@ func TestGRPCServerTLSAndShutdown(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestServeBothDrainsGRPC(t *testing.T) {
+func TestServeBothGRPCShutdown(t *testing.T) {
+	t.Run("drains active RPC", func(t *testing.T) {
+		testGRPCShutdown(t, grpcShutdownTimeout, false)
+	})
+	t.Run("stops stalled RPC after timeout", func(t *testing.T) {
+		testGRPCShutdown(t, 100*time.Millisecond, true)
+	})
+}
+
+func testGRPCShutdown(t *testing.T, gracePeriod time.Duration, forceStop bool) {
+	t.Helper()
 	started, release := make(chan struct{}), make(chan struct{})
 	server := grpc.NewServer(grpc.UnaryInterceptor(func(ctx context.Context, req any, info *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
 		close(started)
@@ -112,7 +166,7 @@ func TestServeBothDrainsGRPC(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- serveBoth(ctx, hs, hl, server, gl) }()
+	go func() { done <- serveBoth(ctx, hs, hl, server, gl, gracePeriod) }()
 	conn, err := grpc.NewClient(gl.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
 	require.NoError(t, err)
 	defer func() { _ = conn.Close() }()
@@ -129,6 +183,21 @@ func TestServeBothDrainsGRPC(t *testing.T) {
 		t.Fatal("RPC did not start")
 	}
 	cancel()
+	if forceStop {
+		select {
+		case err := <-done:
+			require.ErrorContains(t, err, "gRPC graceful shutdown timed out")
+		case <-reqCtx.Done():
+			t.Fatal("shutdown waited for the blocked RPC")
+		}
+		select {
+		case err := <-result:
+			require.Equal(t, codes.Unavailable, status.Code(err))
+		case <-reqCtx.Done():
+			t.Fatal("forced shutdown did not interrupt the client RPC")
+		}
+		return
+	}
 	select {
 	case <-done:
 		t.Fatal("shutdown did not wait for RPC")

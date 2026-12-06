@@ -29,3 +29,24 @@ func TestTrustedSubnetConfig(t *testing.T) {
 		})
 	}
 }
+
+func TestTrustedProxySubnetConfig(t *testing.T) {
+	path := writeConfigFile(t, `{"trusted_proxy_subnet":"10.0.0.5/32"}`)
+	for _, tt := range []struct {
+		name string
+		args []string
+		env  map[string]string
+		want string
+	}{
+		{"default", nil, nil, ""},
+		{"JSON", []string{"-c", path}, nil, "10.0.0.5/32"},
+		{"flag overrides JSON", []string{"-c", path, "-trusted-proxy-subnet", "192.168.0.2/32"}, nil, "192.168.0.2/32"},
+		{"environment overrides flag and JSON", []string{"-c", path, "-trusted-proxy-subnet", "192.168.0.2/32"}, map[string]string{"TRUSTED_PROXY_SUBNET": "::1/128"}, "::1/128"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			withTestFlagsAndEnv(t, append([]string{"shortener"}, tt.args...), tt.env)
+			require.NoError(t, ParseFlags())
+			require.Equal(t, tt.want, Conf.TrustedProxySubnet)
+		})
+	}
+}

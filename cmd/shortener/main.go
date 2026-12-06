@@ -69,7 +69,7 @@ func RootRouter(c config.Config, db *repository.ShortLinkDB, s *service.Semaphor
 	r.Use(chiMW.Recoverer)
 
 	statsHandler := handler.StatsHandler{Service: service.StatsService{Repository: db}}
-	r.With(middleware.NewTrustedSubnetMiddleware(c.TrustedSubnet)).Get("/api/internal/stats", statsHandler.StatsHandlerFunc)
+	r.With(middleware.NewTrustedSubnetMiddleware(c.TrustedSubnet, c.TrustedProxySubnet)).Get("/api/internal/stats", statsHandler.StatsHandlerFunc)
 	r.Group(func(r chi.Router) {
 		r.Use(middleware.NewAuthMiddleware(c, node))
 		r.Get("/{id}", ShortLinkHandler.GetByIDLinkHandlerFunc)
@@ -199,29 +199,12 @@ func main() {
 		return
 	}
 	defer func() { _ = listener.Close() }()
-	if config.Conf.GRPCAddr == "" {
-		err = serveUntilShutdown(ctx, &http.Server{Handler: r}, listener)
-	} else {
-		urls := service.URLService{
-			Links: service.ShortLinkService{Charset: config.Conf.ShortLinkCharset, IDLength: config.Conf.ShortLinkLength, ShortLinkDB: db, DBSemaphore: s},
-			Audit: ap, BaseURL: config.Conf.BaseResultAddr,
-		}
-		grpcServer, grpcErr := newGRPCServer(config.Conf, urls, node)
-		if grpcErr != nil {
-			logger.Log.Errorf("Initialize gRPC server: %v", grpcErr)
-			return
-		}
-		defer grpcServer.Stop()
-		grpcListener, grpcErr := net.Listen("tcp", config.Conf.GRPCAddr)
-		if grpcErr != nil {
-			logger.Log.Errorf("Listen gRPC: %v", grpcErr)
-			return
-		}
-		defer func() { _ = grpcListener.Close() }()
-		err = serveBoth(ctx, &http.Server{Handler: r}, listener, grpcServer, grpcListener)
+	urls := service.URLService{
+		Links: service.ShortLinkService{Charset: config.Conf.ShortLinkCharset, IDLength: config.Conf.ShortLinkLength, ShortLinkDB: db, DBSemaphore: s},
+		Audit: ap, BaseURL: config.Conf.BaseResultAddr,
 	}
-	if err != nil {
-		logger.Log.Errorf("Error starting server: %s\n", err)
+	if err := serveShortener(ctx, config.Conf, &http.Server{Handler: r}, listener, urls, node); err != nil {
+		logger.Log.Errorw("Serve shortener", "error", err)
 	}
 }
 

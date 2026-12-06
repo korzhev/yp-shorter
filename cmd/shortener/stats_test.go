@@ -48,10 +48,11 @@ func TestInternalStats(t *testing.T) {
 		{"wrong family", "2001:db8::/32", []string{"192.168.1.42"}, 403},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			router := RootRouter(config.Config{TrustedSubnet: tt.subnet}, db, service.NewSemaphore(1), node, &service.AuditPublisher{})
+			c := config.Config{TrustedSubnet: tt.subnet, TrustedProxySubnet: "10.0.0.5/32"}
+			router := RootRouter(c, db, service.NewSemaphore(1), node, &service.AuditPublisher{})
 			for _, invalidCookie := range []bool{false, true} {
 				r := httptest.NewRequest(http.MethodGet, "/api/internal/stats", nil)
-				r.RemoteAddr = "192.168.1.42:1234"
+				r.RemoteAddr = "10.0.0.5:1234"
 				r.Header.Set("X-Forwarded-For", "192.168.1.42")
 				for _, ip := range tt.ips {
 					r.Header.Add("X-Real-IP", ip)
@@ -67,6 +68,27 @@ func TestInternalStats(t *testing.T) {
 					require.JSONEq(t, `{"urls":3,"users":2}`, w.Body.String())
 				}
 			}
+		})
+	}
+	for _, tt := range []struct {
+		name, proxySubnet, peer string
+		status                  int
+	}{
+		{"untrusted peer", "10.0.0.5/32", "192.168.1.42:1234", http.StatusForbidden},
+		{"missing proxy subnet", "", "10.0.0.5:1234", http.StatusForbidden},
+		{"invalid proxy subnet", "invalid", "10.0.0.5:1234", http.StatusForbidden},
+		{"invalid peer address", "10.0.0.5/32", "10.0.0.5", http.StatusForbidden},
+		{"trusted IPv6 proxy", "2001:db8::/32", "[2001:db8::5]:1234", http.StatusOK},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := config.Config{TrustedSubnet: "192.168.1.0/24", TrustedProxySubnet: tt.proxySubnet}
+			router := RootRouter(c, db, service.NewSemaphore(1), node, &service.AuditPublisher{})
+			r := httptest.NewRequest(http.MethodGet, "/api/internal/stats", nil)
+			r.RemoteAddr = tt.peer
+			r.Header.Set("X-Real-IP", "192.168.1.42")
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, r)
+			require.Equal(t, tt.status, w.Code)
 		})
 	}
 }

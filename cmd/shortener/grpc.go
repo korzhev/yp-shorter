@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"time"
@@ -19,6 +20,24 @@ import (
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/status"
 )
+
+const grpcShutdownTimeout = 5 * time.Second
+
+func serveShortener(ctx context.Context, c config.Config, httpServer *http.Server, httpListener net.Listener, urls service.URLService, node *snowflake.Node) error {
+	if c.GRPCAddr == "" {
+		return serveUntilShutdown(ctx, httpServer, httpListener)
+	}
+	grpcListener, err := net.Listen("tcp", c.GRPCAddr)
+	if err != nil {
+		return fmt.Errorf("listen gRPC: %w", err)
+	}
+	defer func() { _ = grpcListener.Close() }()
+	grpcServer, err := newGRPCServer(c, urls, node)
+	if err != nil {
+		return fmt.Errorf("initialize gRPC server: %w", err)
+	}
+	return serveBoth(ctx, httpServer, httpListener, grpcServer, grpcListener, grpcShutdownTimeout)
+}
 
 // newGRPCServer uses the same TLS, authentication and logging settings as HTTP.
 func newGRPCServer(c config.Config, urls service.URLService, node *snowflake.Node) (*grpc.Server, error) {
@@ -41,9 +60,8 @@ func newGRPCServer(c config.Config, urls service.URLService, node *snowflake.Nod
 	return server, nil
 }
 
-// serveBoth drains both transports before storage and audit resources are closed.
-// Failure of either listener also stops the other transport.
-func serveBoth(ctx context.Context, httpServer *http.Server, httpListener net.Listener, grpcServer *grpc.Server, grpcListener net.Listener) error {
+// serveBoth shuts down both transports on cancellation or failure of either listener.
+func serveBoth(ctx context.Context, httpServer *http.Server, httpListener net.Listener, grpcServer *grpc.Server, grpcListener net.Listener, gracePeriod time.Duration) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	httpDone := make(chan error, 1)
@@ -60,15 +78,30 @@ func serveBoth(ctx context.Context, httpServer *http.Server, httpListener net.Li
 		grpcStopped = true
 	}
 	cancel()
-	grpcServer.GracefulStop()
+	grpcDrained := make(chan struct{})
+	go func() {
+		grpcServer.GracefulStop()
+		close(grpcDrained)
+	}()
+	timer := time.NewTimer(gracePeriod)
+	defer timer.Stop()
+	var shutdownErr error
+	select {
+	case <-grpcDrained:
+		if !grpcStopped {
+			grpcErr = <-grpcDone
+		}
+	case <-timer.C:
+		// Stop closes the transports, but may still contend with GracefulStop
+		// while a handler is blocked. Let shutdown proceed independently.
+		go grpcServer.Stop()
+		shutdownErr = fmt.Errorf("gRPC graceful shutdown timed out after %s", gracePeriod)
+	}
 	if !httpStopped {
 		httpErr = <-httpDone
-	}
-	if !grpcStopped {
-		grpcErr = <-grpcDone
 	}
 	if errors.Is(grpcErr, grpc.ErrServerStopped) {
 		grpcErr = nil
 	}
-	return errors.Join(httpErr, grpcErr)
+	return errors.Join(httpErr, grpcErr, shutdownErr)
 }
