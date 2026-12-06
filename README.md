@@ -177,3 +177,16 @@ Showing nodes accounting for -1964.99kB, 38.90% of 5051.11kB total
          0     0% 38.90%  -513.56kB 10.17%  sync.(*Pool).Get
          0     0% 38.90%  -513.56kB 10.17%  sync.(*Pool).pin
 ```
+
+## GET /api/internal/stats
+
+Возвращает `200 OK`, `Content-Type: application/json` и объект
+`{"urls": 10, "users": 3}`. `urls` — число сохранённых ссылок, включая помеченные
+удалёнными; `users` — число уникальных `user_id` среди этих ссылок.
+Для пустого хранилища оба значения равны нулю. Ошибка хранилища возвращает `500`.
+
+Cookie не требуется. Адрес непосредственного соединения
+должен входить в `trusted_proxy_subnet` (`TRUSTED_PROXY_SUBNET`, `-trusted-proxy-subnet`).
+Прокси перезаписывает `X-Real-IP` адресом клиента. Заголовок должен содержать
+один IP-адрес из `trusted_subnet` (`TRUSTED_SUBNET`, `-t`). Если любая проверка
+не проходит или один из CIDR пуст либо некорректен, сервер возвращает `403 Forbidden`.

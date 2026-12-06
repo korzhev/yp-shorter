@@ -66,12 +66,12 @@ func GetUserID(tokenString string, secret string) int {
 		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
 	)
 	if err != nil {
-		logger.Log.Infow("Error in token", "error", err, "token", tokenString)
+		logger.Log.Infow("Error in token", "error", err)
 		return 0
 	}
 
 	if !token.Valid {
-		logger.Log.Infow("Invalid token", "token", tokenString)
+		logger.Log.Infow("Invalid token")
 		return 0
 	}
 

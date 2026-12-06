@@ -8,12 +8,10 @@ import (
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/korzhev/yp-shorter/internal/config"
 	"github.com/korzhev/yp-shorter/internal/logger"
 	"github.com/korzhev/yp-shorter/internal/middleware"
 	"github.com/korzhev/yp-shorter/internal/model"
-	"github.com/korzhev/yp-shorter/internal/repository"
 	"github.com/korzhev/yp-shorter/internal/service"
 )
 
@@ -34,19 +32,11 @@ type ShortLinkHandler struct {
 // IsDuplicateError reports whether err, including a wrapped error, indicates
 // a duplicate original URL in PostgreSQL or in-memory storage.
 func IsDuplicateError(err error) bool {
-	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok {
-		// uniq index error
-		if pgErr.Code == "23505" && pgErr.ConstraintName == "short_links_link_uidx" {
-			return true
-		}
-	}
-	if dError, ok := errors.AsType[*repository.InMemoryDuplicateError](err); ok {
-		if dError.Link != "" {
-			return true
-		}
-	}
+	return service.IsDuplicateError(err)
+}
 
-	return false
+func (s ShortLinkHandler) urls() service.URLService {
+	return service.URLService{Links: s.ShortLinkService, Audit: s.Audit, BaseURL: config.Conf.BaseResultAddr}
 }
 
 // SaveLinkHandlerFunc shortens the URL in the request body for the context user.
@@ -72,12 +62,11 @@ func (s ShortLinkHandler) SaveLinkHandlerFunc(w http.ResponseWriter, r *http.Req
 		http.Error(w, "UserID not defined or empty", http.StatusBadRequest)
 		return
 	}
-	sl, err := s.ShortLinkService.Save(ctx, link, userID)
+	sl, duplicate, err := s.urls().Shorten(ctx, link, userID)
 
 	status := http.StatusCreated
-	if IsDuplicateError(err) {
+	if duplicate {
 		status = http.StatusConflict
-		sl, err = s.ShortLinkService.GetByLink(ctx, link)
 	}
 
 	if err != nil {
@@ -85,11 +74,9 @@ func (s ShortLinkHandler) SaveLinkHandlerFunc(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	s.Audit.Publish(model.AuditActionShorten, userID, link)
-
 	w.Header().Set("Content-Type", "text/plain")
 	w.WriteHeader(status)
-	l := fmt.Sprintf("%s/%s", config.Conf.BaseResultAddr, sl.ID)
+	l := s.urls().ShortURL(sl.ID)
 	_, _ = w.Write([]byte(l))
 }
 
@@ -102,21 +89,16 @@ func (s ShortLinkHandler) GetByIDLinkHandlerFunc(w http.ResponseWriter, r *http.
 		http.Error(w, "Empty ID", http.StatusBadRequest)
 		return
 	}
-	sl, err := s.ShortLinkService.GetByShort(r.Context(), id)
+	userID, _ := r.Context().Value(middleware.UserIDContextKey).(int)
+	sl, err := s.urls().Expand(r.Context(), id, userID)
+	if errors.Is(err, service.ErrDeletedURL) {
+		w.WriteHeader(http.StatusGone)
+		return
+	}
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if sl.Deleted {
-		w.WriteHeader(http.StatusGone)
-		return
-	}
-	ctx := r.Context()
-	userID, ok := ctx.Value(middleware.UserIDContextKey).(int)
-	if !ok {
-		logger.Log.Infow("UserID not defined or empty", "userID", ctx.Value(middleware.UserIDContextKey))
-	}
-	s.Audit.Publish(model.AuditActionFollow, userID, sl.Link)
 
 	w.Header().Set("Location", sl.Link)
 	w.WriteHeader(http.StatusTemporaryRedirect)
@@ -149,11 +131,10 @@ func (s ShortLinkHandler) APISaveLinkHandlerFunc(w http.ResponseWriter, r *http.
 		http.Error(w, "UserID not defined or empty", http.StatusBadRequest)
 		return
 	}
-	sl, err := s.ShortLinkService.Save(ctx, link, userID)
+	sl, duplicate, err := s.urls().Shorten(ctx, link, userID)
 	status := http.StatusCreated
-	if IsDuplicateError(err) {
+	if duplicate {
 		status = http.StatusConflict
-		sl, err = s.ShortLinkService.GetByLink(ctx, link)
 	}
 
 	if err != nil {
@@ -161,7 +142,7 @@ func (s ShortLinkHandler) APISaveLinkHandlerFunc(w http.ResponseWriter, r *http.
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	l := fmt.Sprintf("%s/%s", config.Conf.BaseResultAddr, sl.ID)
+	l := s.urls().ShortURL(sl.ID)
 	res := model.ShortLinkResponse{
 		Result: l,
 	}
@@ -171,8 +152,6 @@ func (s ShortLinkHandler) APISaveLinkHandlerFunc(w http.ResponseWriter, r *http.
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-
-	s.Audit.Publish(model.AuditActionShorten, userID, link)
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
@@ -254,16 +233,11 @@ func (s ShortLinkHandler) APIGetLinksByUserIDHandlerFunc(w http.ResponseWriter, 
 		http.Error(w, "UserID not defined or empty", http.StatusBadRequest)
 		return
 	}
-	links, err := s.ShortLinkService.GetByUserID(ctx, userID)
+	res, err := s.urls().List(ctx, userID)
 	if err != nil {
 		logger.Log.Infow("Unexpected error while getting short link", "error", err)
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
-	}
-
-	res := make([]model.UserShortLinkResponse, 0, len(links))
-	for _, l := range links {
-		res = append(res, model.UserShortLinkResponse{OriginalURL: l.Link, ShortURL: config.Conf.BaseResultAddr + "/" + l.ID})
 	}
 
 	resp, err := json.Marshal(res)
@@ -274,7 +248,7 @@ func (s ShortLinkHandler) APIGetLinksByUserIDHandlerFunc(w http.ResponseWriter, 
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	if len(links) == 0 {
+	if len(res) == 0 {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}

@@ -16,6 +16,9 @@
 | Поле JSON | Переменная окружения | Флаг |
 | --- | --- | --- |
 | `server_address` | `SERVER_ADDRESS` | `-a` |
+| `grpc_server_address` | `GRPC_SERVER_ADDRESS` | `-grpc-address` |
+| `trusted_subnet` | `TRUSTED_SUBNET` | `-t` |
+| `trusted_proxy_subnet` | `TRUSTED_PROXY_SUBNET` | `-trusted-proxy-subnet` |
 | `base_url` | `BASE_URL` | `-b` |
 | `file_storage_path` | `FILE_STORAGE_PATH` | `-f` |
 | `database_dsn` | `DATABASE_DSN` | `-d` |
@@ -34,3 +37,11 @@
 Флаг алфавита переименован из `-c` в `-charset`, поскольку `-c` теперь выбирает
 файл конфигурации. Тип хранилища вычисляется после объединения настроек:
 непустой DSN → PostgreSQL, иначе непустой путь хранения → файл, иначе память.
+
+Пустой `grpc_server_address` отключает gRPC. Чтобы включить его, задайте
+отдельный от HTTP адрес прослушивания.
+
+Для `GET /api/internal/stats` задайте CIDR клиентов в `trusted_subnet` и CIDR
+прокси в `trusted_proxy_subnet`. Для одного прокси укажите его точный адрес
+в CIDR, например `10.0.0.5/32` или `2001:db8::5/128`. Пустой или некорректный
+CIDR в любой из двух настроек закрывает доступ к маршруту.
